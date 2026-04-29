@@ -1,0 +1,7 @@
+name = "voice-to-text-worker"
+main = "src/index.ts"
+compatibility_date = "2025-04-29"
+
+[ai]
+binding = "AI"
+

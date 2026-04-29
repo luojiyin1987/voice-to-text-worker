@@ -1,0 +1,17 @@
+{
+  "name": "voice-to-text-worker",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "check": "tsc --noEmit",
+    "cf-typegen": "wrangler types"
+  },
+  "devDependencies": {
+    "typescript": "6.0.3",
+    "wrangler": "4.86.0"
+  }
+}
+
