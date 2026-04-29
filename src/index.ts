@@ -1,16 +1,12 @@
 const MODEL = "@cf/openai/whisper-large-v3-turbo";
+const TRANSLATION_MODEL = "@cf/meta/m2m100-1.2b";
 
-type WhisperTask = "transcribe" | "translate";
+type AppTask = "transcribe" | "translate";
 type ResponseFormat = "json" | "text" | "vtt";
 
-interface WhisperAudioObject {
-  body: ArrayBuffer;
-  contentType: string;
-}
-
 interface WhisperRequest {
-  audio: string | WhisperAudioObject;
-  task?: WhisperTask;
+  audio: string;
+  task?: "transcribe";
   language?: string;
   vad_filter?: boolean;
   initial_prompt?: string;
@@ -53,15 +49,51 @@ interface WhisperResponse {
   vtt?: string;
 }
 
+interface TranslationRequest {
+  text: string;
+  source_lang?: string;
+  target_lang: string;
+}
+
+interface TranslationResponse {
+  translated_text: string;
+}
+
 interface Env {
   AI: {
     run(model: string, input: WhisperRequest): Promise<WhisperResponse>;
+    run(model: typeof TRANSLATION_MODEL, input: TranslationRequest): Promise<TranslationResponse>;
   };
 }
 
 interface ParsedRequest {
+  mode: AppTask;
   input: WhisperRequest;
   responseFormat: ResponseFormat;
+  targetTextLanguage?: string;
+}
+
+interface ResultPayload {
+  text: string;
+  source_text?: string;
+  transcription_info?: WhisperResponse["transcription_info"];
+  word_count?: number;
+  segments?: WhisperSegment[];
+  vtt?: string;
+  translation?: {
+    source_language?: string;
+    target_language?: string;
+  };
+}
+
+interface SuccessPayload {
+  ok: true;
+  mode: AppTask;
+  models: {
+    transcription: string;
+    translation?: string;
+  };
+  result: ResultPayload;
 }
 
 class HttpError extends Error {
@@ -92,8 +124,9 @@ const worker = {
     if (request.method === "POST" && url.pathname === "/transcribe") {
       try {
         const parsed = await parseRequest(request, url);
-        const result = await env.AI.run(MODEL, parsed.input);
-        return withCors(formatResponse(result, parsed.responseFormat));
+        const transcript = await env.AI.run(MODEL, parsed.input);
+        const payload = await buildSuccessPayload(env, parsed, transcript);
+        return withCors(formatResponse(payload, parsed.responseFormat));
       } catch (error) {
         return withCors(handleError(error));
       }
@@ -114,12 +147,17 @@ function getServiceDescription() {
       metadata: "GET /api",
       transcribe: "POST /transcribe",
     },
+    task_behavior: {
+      transcribe: "Whisper outputs the original-language transcript",
+      translate: "Whisper transcribes first, then m2m100 translates the text to the chosen target language",
+    },
     accepted_content_types: [
       "multipart/form-data",
       "application/json",
       "audio/*",
       "application/octet-stream",
     ],
+    audio_input_format: "base64",
   };
 }
 
@@ -433,6 +471,68 @@ function renderHomePage(): Response {
         font-size: 0.92em;
       }
 
+      @keyframes pulse {
+        0%, 100% { opacity: 1; transform: scale(1); }
+        50% { opacity: .5; transform: scale(.85); }
+      }
+
+      .record-indicator {
+        display: none;
+        width: 10px;
+        height: 10px;
+        border-radius: 999px;
+        background: #d4682d;
+        animation: pulse 1.2s infinite;
+      }
+
+      .record-indicator.active {
+        display: inline-block;
+      }
+
+      #record-preview {
+        display: none;
+        margin-top: 12px;
+        width: 100%;
+        border-radius: 16px;
+        min-height: 54px;
+      }
+
+      #record-preview.show {
+        display: block;
+      }
+
+      .record-preview-wrap {
+        display: none;
+        margin-top: 14px;
+        padding: 14px;
+        border-radius: 18px;
+        border: 1px solid rgba(24, 32, 24, 0.1);
+        background: rgba(255, 255, 255, 0.7);
+      }
+
+      .record-preview-wrap.show {
+        display: block;
+      }
+
+      .record-preview-head {
+        display: flex;
+        justify-content: space-between;
+        gap: 12px;
+        align-items: center;
+        flex-wrap: wrap;
+        margin-bottom: 10px;
+      }
+
+      .record-preview-title {
+        font-size: 0.95rem;
+        color: var(--ink);
+      }
+
+      .record-preview-meta {
+        color: var(--muted);
+        font-size: 0.88rem;
+      }
+
       @media (max-width: 920px) {
         .shell {
           grid-template-columns: 1fr;
@@ -467,20 +567,44 @@ function renderHomePage(): Response {
             <strong>选择音频文件</strong>
             <div class="small">先选一个文件，再点“开始转写”。</div>
             <div style="margin-top: 14px">
-              <input id="file" name="file" type="file" accept="audio/*" required />
+              <input id="file" name="file" type="file" accept="audio/*" />
+            </div>
+          </div>
+
+          <div class="drop" style="margin-top: 12px">
+            <strong>或从麦克风录制</strong>
+            <div class="small">点击开始录音，再次点击停止。录制完成后会自动填充到上方。</div>
+            <div class="row" style="margin-top: 14px">
+              <button id="record-btn" class="secondary" type="button">开始录音</button>
+              <span id="record-timer" class="small" style="font-variant-numeric: tabular-nums">00:00</span>
+              <span id="record-indicator" class="record-indicator"></span>
+            </div>
+            <div id="record-preview-wrap" class="record-preview-wrap">
+              <div class="record-preview-head">
+                <div class="record-preview-title">录音预览</div>
+                <div id="record-preview-meta" class="record-preview-meta">可直接播放检查内容</div>
+              </div>
+              <audio id="record-preview" controls preload="metadata"></audio>
             </div>
           </div>
 
           <div class="grid" style="margin-top: 16px">
             <label>
-              语言
-              <input id="language" name="language" type="text" placeholder="例如 zh、en；留空自动识别" />
+              音频语言
+              <input id="audio-language" name="audio_language" type="text" placeholder="例如 zh、en；留空自动识别" />
             </label>
             <label>
               任务
               <select id="task" name="task">
-                <option value="transcribe">transcribe-转录·</option>
-                <option value="translate">translate-翻译·</option>
+                <option value="transcribe">transcribe-原文转写</option>
+                <option value="translate">translate-转写后翻译</option>
+              </select>
+            </label>
+            <label id="target-language-row">
+              目标文本语言
+              <select id="target-language" name="target_text_language">
+                <option value="en">英文</option>
+                <option value="zh">中文</option>
               </select>
             </label>
             <label>
@@ -520,7 +644,7 @@ function renderHomePage(): Response {
 
       <section class="panel result" style="grid-column: 1 / -1">
         <div class="result-head">
-          <h2>转写结果</h2>
+          <h2 id="result-title">转写结果</h2>
           <div class="small">元信息接口：<code>/api</code></div>
         </div>
 
@@ -540,8 +664,13 @@ function renderHomePage(): Response {
         </div>
 
         <div class="result-card">
-          <h3 style="margin-bottom: 10px">文本</h3>
+          <h3 id="main-text-title" style="margin-bottom: 10px">文本</h3>
           <div id="transcript" class="transcript small">还没有结果。</div>
+        </div>
+
+        <div id="source-card" class="result-card" style="display: none">
+          <h3 style="margin-bottom: 10px">原文转写</h3>
+          <div id="source-transcript" class="transcript small">-</div>
         </div>
 
         <div class="result-card">
@@ -559,8 +688,10 @@ function renderHomePage(): Response {
     <script>
       const form = document.getElementById("transcribe-form");
       const fileInput = document.getElementById("file");
-      const languageInput = document.getElementById("language");
+      const audioLanguageInput = document.getElementById("audio-language");
       const taskInput = document.getElementById("task");
+      const targetLanguageRow = document.getElementById("target-language-row");
+      const targetLanguageInput = document.getElementById("target-language");
       const formatInput = document.getElementById("format");
       const beamSizeInput = document.getElementById("beam_size");
       const initialPromptInput = document.getElementById("initial_prompt");
@@ -573,15 +704,157 @@ function renderHomePage(): Response {
       const statLanguageEl = document.getElementById("stat-language");
       const statDurationEl = document.getElementById("stat-duration");
       const statWordsEl = document.getElementById("stat-words");
+      const resultTitleEl = document.getElementById("result-title");
+      const mainTextTitleEl = document.getElementById("main-text-title");
+      const sourceCardEl = document.getElementById("source-card");
+      const sourceTranscriptEl = document.getElementById("source-transcript");
 
       let lastText = "";
+      let recordedBlob = null;
+      let mediaRecorder = null;
+      let recordStartTime = 0;
+      let recordInterval = 0;
+      let recordPreviewUrl = "";
+
+      const recordBtn = document.getElementById("record-btn");
+      const recordTimer = document.getElementById("record-timer");
+      const recordIndicator = document.getElementById("record-indicator");
+      const recordPreviewWrap = document.getElementById("record-preview-wrap");
+      const recordPreview = document.getElementById("record-preview");
+      const recordPreviewMeta = document.getElementById("record-preview-meta");
+
+      function updateRecordTimer() {
+        const seconds = Math.floor((Date.now() - recordStartTime) / 1000);
+        const m = Math.floor(seconds / 60).toString().padStart(2, "0");
+        const s = (seconds % 60).toString().padStart(2, "0");
+        recordTimer.textContent = m + ":" + s;
+      }
+
+      function stopRecording() {
+        if (recordInterval) {
+          clearInterval(recordInterval);
+          recordInterval = 0;
+        }
+        recordBtn.textContent = "开始录音";
+        recordIndicator.classList.remove("active");
+
+        if (mediaRecorder) {
+          if (mediaRecorder.state !== "inactive") {
+            mediaRecorder.stop();
+          }
+          mediaRecorder.stream.getTracks().forEach((t) => t.stop());
+          mediaRecorder = null;
+        }
+      }
+
+      function resetRecordedPreview() {
+        if (recordPreviewUrl) {
+          URL.revokeObjectURL(recordPreviewUrl);
+          recordPreviewUrl = "";
+        }
+        recordPreview.pause();
+        recordPreview.removeAttribute("src");
+        recordPreview.load();
+        recordPreview.classList.remove("show");
+        recordPreviewWrap.classList.remove("show");
+        recordPreviewMeta.textContent = "可直接播放检查内容";
+      }
+
+      function updateModeUI() {
+        const isTranslate = taskInput.value === "translate";
+        targetLanguageRow.style.display = isTranslate ? "grid" : "none";
+
+        for (const option of formatInput.options) {
+          if (option.value === "vtt") {
+            option.disabled = isTranslate;
+          }
+        }
+
+        if (isTranslate && formatInput.value === "vtt") {
+          formatInput.value = "text";
+        }
+      }
+
+      recordBtn.addEventListener("click", async () => {
+        if (mediaRecorder && mediaRecorder.state === "recording") {
+          stopRecording();
+          return;
+        }
+
+        try {
+          if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || typeof MediaRecorder === "undefined") {
+            throw new Error("当前浏览器不支持网页录音，请改用 Chrome、Edge 或 Safari 新版。");
+          }
+
+          const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+          const preferredMimeType = MediaRecorder.isTypeSupported("audio/webm")
+            ? "audio/webm"
+            : MediaRecorder.isTypeSupported("audio/mp4")
+              ? "audio/mp4"
+              : "";
+
+          const recorder = new MediaRecorder(stream, preferredMimeType ? { mimeType: preferredMimeType } : undefined);
+          mediaRecorder = recorder;
+          const chunks = [];
+
+          recorder.ondataavailable = (e) => {
+            if (e.data.size > 0) chunks.push(e.data);
+          };
+
+          recorder.onstop = () => {
+            const actualMimeType = recorder.mimeType || preferredMimeType || "audio/webm";
+            const blob = new Blob(chunks, { type: actualMimeType });
+            if (blob.size === 0) {
+              setStatus("录音文件为空，请重新录制。", true);
+              return;
+            }
+            recordedBlob = blob;
+
+            resetRecordedPreview();
+            recordPreviewUrl = URL.createObjectURL(blob);
+            recordPreview.src = recordPreviewUrl;
+            recordPreview.load();
+            recordPreview.classList.add("show");
+            recordPreviewWrap.classList.add("show");
+            recordPreviewMeta.textContent = "已生成录音，可点击播放器左侧按钮播放";
+            setStatus("录音完成，可以点击“开始转写”。", false);
+          };
+
+          mediaRecorder.start();
+          recordStartTime = Date.now();
+          recordInterval = window.setInterval(updateRecordTimer, 1000);
+          updateRecordTimer();
+          recordBtn.textContent = "停止录音";
+          recordIndicator.classList.add("active");
+          setStatus("正在录音…", false);
+        } catch (err) {
+          const message = err instanceof Error ? err.message : "无法访问麦克风";
+          setStatus(message, true);
+        }
+      });
+
+      fileInput.addEventListener("change", () => {
+        recordedBlob = null;
+        resetRecordedPreview();
+        recordTimer.textContent = "00:00";
+      });
+
+      taskInput.addEventListener("change", updateModeUI);
+      updateModeUI();
 
       form.addEventListener("submit", async (event) => {
         event.preventDefault();
-        const file = fileInput.files && fileInput.files[0];
+        let file = null;
+
+        if (recordedBlob) {
+          const ext = recordedBlob.type.includes("mp4") ? "m4a" : "webm";
+          file = new File([recordedBlob], "recording." + ext, { type: recordedBlob.type });
+        } else {
+          file = fileInput.files && fileInput.files[0];
+        }
 
         if (!file) {
-          setStatus("请先选择音频文件。", true);
+          setStatus("请先选择音频文件或录制一段音频。", true);
           return;
         }
 
@@ -592,13 +865,20 @@ function renderHomePage(): Response {
         statLanguageEl.textContent = "-";
         statDurationEl.textContent = "-";
         statWordsEl.textContent = "-";
+        resultTitleEl.textContent = "转写结果";
+        mainTextTitleEl.textContent = "文本";
+        sourceCardEl.style.display = "none";
+        sourceTranscriptEl.textContent = "-";
 
         try {
           const formData = new FormData();
           formData.set("file", file);
 
-          if (languageInput.value.trim()) formData.set("language", languageInput.value.trim());
+          if (audioLanguageInput.value.trim()) formData.set("audio_language", audioLanguageInput.value.trim());
           if (taskInput.value) formData.set("task", taskInput.value);
+          if (taskInput.value === "translate" && targetLanguageInput.value) {
+            formData.set("target_text_language", targetLanguageInput.value);
+          }
           if (formatInput.value) formData.set("response_format", formatInput.value);
           if (beamSizeInput.value.trim()) formData.set("beam_size", beamSizeInput.value.trim());
           if (initialPromptInput.value.trim()) formData.set("initial_prompt", initialPromptInput.value.trim());
@@ -620,20 +900,32 @@ function renderHomePage(): Response {
             const payload = await response.json();
             const result = payload.result || {};
             const transcript = result.text || "";
+            const mode = payload.mode || "transcribe";
 
             lastText = transcript;
+            resultTitleEl.textContent = mode === "translate" ? "翻译结果" : "转写结果";
+            mainTextTitleEl.textContent = mode === "translate" ? "翻译文本" : "文本";
             transcriptEl.textContent = transcript || "模型返回了空文本。";
             rawOutputEl.textContent = JSON.stringify(payload, null, 2);
-            statLanguageEl.textContent = result.transcription_info && result.transcription_info.language ? result.transcription_info.language : "-";
+            statLanguageEl.textContent =
+              (result.translation && result.translation.source_language) ||
+              (result.transcription_info && result.transcription_info.language) ||
+              "-";
             statDurationEl.textContent = formatSeconds(result.transcription_info && result.transcription_info.duration);
             statWordsEl.textContent = typeof result.word_count === "number" ? String(result.word_count) : "-";
-            setStatus("转写完成。", false);
+
+            if (mode === "translate" && result.source_text) {
+              sourceCardEl.style.display = "block";
+              sourceTranscriptEl.textContent = result.source_text;
+            }
+
+            setStatus(mode === "translate" ? "翻译完成。" : "转写完成。", false);
           } else {
             const text = await response.text();
             lastText = text;
             transcriptEl.textContent = text || "模型返回了空文本。";
             rawOutputEl.textContent = text || "";
-            setStatus("转写完成。", false);
+            setStatus(taskInput.value === "translate" ? "翻译完成。" : "转写完成。", false);
           }
         } catch (error) {
           const message = error instanceof Error ? error.message : "未知错误";
@@ -695,27 +987,37 @@ async function parseRequest(request: Request, url: URL): Promise<ParsedRequest> 
   if (contentType.includes("multipart/form-data")) {
     const form = await request.formData();
     const file = getFileFromForm(form);
+    const mode = parseMode({
+      get: (key) => getTextEntry(form, key) ?? queryParams.get(key),
+    });
     const input = buildWhisperInput(
-      await toAudioObject(file),
-      getCommonOptions({
+      await fileToBase64(file),
+      getWhisperOptions({
         get: (key) => getTextEntry(form, key) ?? queryParams.get(key),
       }),
     );
 
     return {
+      mode,
       input,
       responseFormat: getResponseFormat(
         getTextEntry(form, "response_format") ?? queryParams.get("response_format") ?? queryParams.get("format"),
       ),
+      targetTextLanguage: getTargetTextLanguage({
+        get: (key) => getTextEntry(form, key) ?? queryParams.get(key),
+      }, mode),
     };
   }
 
   if (contentType.includes("application/json")) {
     const body = (await request.json()) as TranscribeJsonBody;
     const audio = await getAudioFromJson(body);
+    const mode = parseMode({
+      get: (key) => getJsonString(body[key]) ?? queryParams.get(key),
+    });
     const input = buildWhisperInput(
       audio,
-      getCommonOptions({
+      getWhisperOptions({
         get: (key) => getJsonString(body[key]) ?? queryParams.get(key),
         getBoolean: (key) => getJsonBoolean(body[key]),
         getNumber: (key) => getJsonNumber(body[key]),
@@ -723,6 +1025,7 @@ async function parseRequest(request: Request, url: URL): Promise<ParsedRequest> 
     );
 
     return {
+      mode,
       input,
       responseFormat: getResponseFormat(
         getJsonString(body.response_format) ??
@@ -730,6 +1033,9 @@ async function parseRequest(request: Request, url: URL): Promise<ParsedRequest> 
           queryParams.get("response_format") ??
           queryParams.get("format"),
       ),
+      targetTextLanguage: getTargetTextLanguage({
+        get: (key) => getJsonString(body[key]) ?? queryParams.get(key),
+      }, mode),
     };
   }
 
@@ -740,19 +1046,23 @@ async function parseRequest(request: Request, url: URL): Promise<ParsedRequest> 
       throw new HttpError(400, "Request body is empty");
     }
 
+    const mode = parseMode({
+      get: (key) => queryParams.get(key),
+    });
     const input = buildWhisperInput(
-      {
-        body: bytes,
-        contentType: contentType || "application/octet-stream",
-      },
-      getCommonOptions({
+      arrayBufferToBase64(bytes),
+      getWhisperOptions({
         get: (key) => queryParams.get(key),
       }),
     );
 
     return {
+      mode,
       input,
       responseFormat: getResponseFormat(queryParams.get("response_format") ?? queryParams.get("format")),
+      targetTextLanguage: getTargetTextLanguage({
+        get: (key) => queryParams.get(key),
+      }, mode),
     };
   }
 
@@ -768,19 +1078,74 @@ type GetterBag = {
   getNumber?: (key: string) => number | undefined;
 };
 
+async function buildSuccessPayload(env: Env, parsed: ParsedRequest, transcript: WhisperResponse): Promise<SuccessPayload> {
+  if (parsed.mode === "transcribe") {
+    return {
+      ok: true,
+      mode: "transcribe",
+      models: {
+        transcription: MODEL,
+      },
+      result: {
+        text: transcript.text,
+        transcription_info: transcript.transcription_info,
+        word_count: transcript.word_count,
+        segments: transcript.segments,
+        vtt: transcript.vtt,
+      },
+    };
+  }
+
+  const targetLanguage = normalizeLanguageCode(parsed.targetTextLanguage || "en");
+  const sourceLanguage = normalizeLanguageCode(
+    transcript.transcription_info?.language || parsed.input.language || "auto",
+  );
+
+  const translatedText =
+    sourceLanguage && sourceLanguage === targetLanguage
+      ? transcript.text
+      : (
+          await env.AI.run(TRANSLATION_MODEL, {
+            text: transcript.text,
+            source_lang: sourceLanguage || undefined,
+            target_lang: targetLanguage,
+          })
+        ).translated_text;
+
+  return {
+    ok: true,
+    mode: "translate",
+    models: {
+      transcription: MODEL,
+      translation: TRANSLATION_MODEL,
+    },
+    result: {
+      text: translatedText,
+      source_text: transcript.text,
+      transcription_info: transcript.transcription_info,
+      word_count: transcript.word_count,
+      segments: transcript.segments,
+      translation: {
+        source_language: sourceLanguage || transcript.transcription_info?.language,
+        target_language: targetLanguage,
+      },
+    },
+  };
+}
+
 function buildWhisperInput(
-  audio: string | WhisperAudioObject,
-  options: ReturnType<typeof getCommonOptions>,
+  audio: string,
+  options: ReturnType<typeof getWhisperOptions>,
 ): WhisperRequest {
   return {
     audio,
+    task: "transcribe",
     ...options,
   };
 }
 
-function getCommonOptions(getters: GetterBag) {
-  const task = getters.get("task");
-  const language = getters.get("language");
+function getWhisperOptions(getters: GetterBag) {
+  const language = getters.get("audio_language") ?? getters.get("language");
   const initialPrompt = getters.get("initial_prompt");
   const prefix = getters.get("prefix");
   const vadFilter = getBooleanValue("vad_filter", getters);
@@ -791,16 +1156,7 @@ function getCommonOptions(getters: GetterBag) {
   const logProbThreshold = getNumberValue("log_prob_threshold", getters);
   const hallucinationSilenceThreshold = getNumberValue("hallucination_silence_threshold", getters);
 
-  if (task && task !== "transcribe" && task !== "translate") {
-    throw new HttpError(400, "task must be either 'transcribe' or 'translate'");
-  }
-
   const options: Omit<WhisperRequest, "audio"> = {};
-  const normalizedTask = task as WhisperTask | undefined;
-
-  if (normalizedTask) {
-    options.task = normalizedTask;
-  }
   if (language) {
     options.language = language;
   }
@@ -833,6 +1189,51 @@ function getCommonOptions(getters: GetterBag) {
   }
 
   return options;
+}
+
+function parseMode(getters: GetterBag): AppTask {
+  const raw = getters.get("task");
+  if (!raw || raw === "transcribe") {
+    return "transcribe";
+  }
+  if (raw === "translate") {
+    return "translate";
+  }
+  throw new HttpError(400, "task must be either 'transcribe' or 'translate'");
+}
+
+function getTargetTextLanguage(getters: GetterBag, mode: AppTask): string | undefined {
+  if (mode !== "translate") {
+    return undefined;
+  }
+
+  const raw =
+    getters.get("target_text_language") ??
+    getters.get("target_language") ??
+    getters.get("translate_to");
+
+  return normalizeLanguageCode(raw || "en");
+}
+
+function normalizeLanguageCode(value: string | null | undefined): string {
+  if (!value) {
+    return "";
+  }
+
+  const normalized = value.trim().toLowerCase().replace("_", "-");
+  if (!normalized) {
+    return "";
+  }
+
+  if (normalized === "english" || normalized === "en-us" || normalized === "en-gb") {
+    return "en";
+  }
+
+  if (normalized === "chinese" || normalized === "zh-cn" || normalized === "zh-hans" || normalized === "zh-hant") {
+    return "zh";
+  }
+
+  return normalized.split("-")[0];
 }
 
 function getBooleanValue(key: string, getters: GetterBag): boolean | undefined {
@@ -906,22 +1307,23 @@ function getTextEntry(form: FormData, key: string): string | null {
   return typeof entry === "string" ? entry : null;
 }
 
-async function toAudioObject(file: File): Promise<WhisperAudioObject> {
-  return {
-    body: await file.arrayBuffer(),
-    contentType: file.type || "application/octet-stream",
-  };
+async function fileToBase64(file: File): Promise<string> {
+  return arrayBufferToBase64(await file.arrayBuffer());
 }
 
 type TranscribeJsonBody = Record<string, unknown> & {
   audio?: unknown;
   audioUrl?: unknown;
   audio_url?: unknown;
+  audio_language?: unknown;
+  target_text_language?: unknown;
+  target_language?: unknown;
+  task?: unknown;
   response_format?: unknown;
   format?: unknown;
 };
 
-async function getAudioFromJson(body: TranscribeJsonBody): Promise<string | WhisperAudioObject> {
+async function getAudioFromJson(body: TranscribeJsonBody): Promise<string> {
   if (typeof body.audio === "string" && body.audio.trim() !== "") {
     return body.audio;
   }
@@ -936,10 +1338,20 @@ async function getAudioFromJson(body: TranscribeJsonBody): Promise<string | Whis
     throw new HttpError(400, `Failed to fetch audioUrl: ${response.status}`);
   }
 
-  return {
-    body: await response.arrayBuffer(),
-    contentType: response.headers.get("content-type") ?? "application/octet-stream",
-  };
+  return arrayBufferToBase64(await response.arrayBuffer());
+}
+
+function arrayBufferToBase64(buffer: ArrayBuffer): string {
+  const bytes = new Uint8Array(buffer);
+  const chunkSize = 0x8000;
+  let binary = "";
+
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const chunk = bytes.subarray(i, i + chunkSize);
+    binary += String.fromCharCode(...chunk);
+  }
+
+  return btoa(binary);
 }
 
 function getJsonString(value: unknown): string | undefined {
@@ -967,9 +1379,9 @@ function getResponseFormat(value: string | null | undefined): ResponseFormat {
   }
 }
 
-function formatResponse(result: WhisperResponse, responseFormat: ResponseFormat): Response {
+function formatResponse(payload: SuccessPayload, responseFormat: ResponseFormat): Response {
   if (responseFormat === "text") {
-    return new Response(result.text, {
+    return new Response(payload.result.text, {
       headers: {
         "content-type": "text/plain; charset=utf-8",
       },
@@ -977,18 +1389,18 @@ function formatResponse(result: WhisperResponse, responseFormat: ResponseFormat)
   }
 
   if (responseFormat === "vtt") {
-    return new Response(result.vtt ?? "", {
+    if (payload.mode === "translate") {
+      throw new HttpError(400, "response_format=vtt is only supported when task=transcribe");
+    }
+
+    return new Response(payload.result.vtt ?? "", {
       headers: {
         "content-type": "text/vtt; charset=utf-8",
       },
     });
   }
 
-  return Response.json({
-    ok: true,
-    model: MODEL,
-    result,
-  });
+  return Response.json(payload);
 }
 
 function handleError(error: unknown): Response {
@@ -997,6 +1409,7 @@ function handleError(error: unknown): Response {
   }
 
   const message = error instanceof Error ? error.message : "Unexpected error";
+  console.error("[voice-to-text-worker] transcribe error:", error);
   return Response.json({ error: message }, { status: 500 });
 }
 
