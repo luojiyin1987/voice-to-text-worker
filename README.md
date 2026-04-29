@@ -126,6 +126,19 @@ npm run check
 npx wrangler deploy --dry-run
 ```
 
+## Workers AI 额度
+
+Cloudflare Workers AI **Free 计划**每天提供 **10,000 Neurons**。
+
+| 模型 | 估算消耗 | 每日可处理量（Free） |
+|------|----------|----------------------|
+| `@cf/openai/whisper-large-v3-turbo` | ~1,000 Neurons / 分钟音频 | 约 **5–10 分钟** |
+| `@cf/meta/m2m100-1.2b` | ~1–5 Neurons / 100 字符 | 可忽略 |
+
+> 💡 短语音（几十秒）Free 额度完全够用。如需处理长音频，可升级到 **Workers Paid**（$0.011 / 1,000 Neurons）或订阅 **Workers Pro**。
+>
+> 用量查询：Cloudflare Dashboard → Workers & Pages → AI
+
 ## 说明
 
 Cloudflare 官方文档说明了两点和本项目直接相关：
