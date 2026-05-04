@@ -250,6 +250,20 @@ export function renderHomePage(): Response {
         color: var(--ink);
       }
 
+      .record-tools {
+        margin-top: 14px;
+        display: flex;
+        flex-wrap: wrap;
+        gap: 12px;
+        align-items: center;
+      }
+
+      .record-btn-content {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+      }
+
       .row {
         display: flex;
         flex-wrap: wrap;
@@ -494,6 +508,22 @@ export function renderHomePage(): Response {
                 <span id="file-name" class="file-picker-name">未选择任何文件</span>
               </label>
             </div>
+            <div class="record-tools">
+              <button type="button" id="record-btn" class="secondary">
+                <span class="record-btn-content">
+                  <span id="record-indicator" class="record-indicator"></span>
+                  <span id="record-timer" style="font-variant-numeric:tabular-nums">00:00</span>
+                  <span id="record-label">开始录音</span>
+                </span>
+              </button>
+            </div>
+            <div class="record-preview-wrap" id="record-preview-wrap">
+              <div class="record-preview-head">
+                <span class="record-preview-title">录音预览</span>
+                <span id="record-preview-meta" class="record-preview-meta">可直接播放检查内容</span>
+              </div>
+              <audio id="record-preview" controls></audio>
+            </div>
           </div>
 
           <div class="grid">
@@ -556,21 +586,8 @@ export function renderHomePage(): Response {
           <div class="row" style="align-items:center;justify-content:space-between">
             <div style="display:flex;gap:12px;align-items:center">
               <button type="submit" id="submit" class="primary">开始转写</button>
-              <button type="button" id="record-btn" class="secondary">
-                <span id="record-indicator" class="record-indicator"></span>
-                <span id="record-timer" style="font-variant-numeric:tabular-nums">00:00</span>
-                &nbsp;开始录音
-              </button>
             </div>
             <div id="status" class="status"></div>
-          </div>
-
-          <div class="record-preview-wrap" id="record-preview-wrap">
-            <div class="record-preview-head">
-              <span class="record-preview-title">录音预览</span>
-              <span id="record-preview-meta" class="record-preview-meta">可直接播放检查内容</span>
-            </div>
-            <audio id="record-preview" controls></audio>
           </div>
         </form>
       </section>
@@ -652,6 +669,7 @@ export function renderHomePage(): Response {
 
       const recordBtn = document.getElementById("record-btn");
       const recordTimer = document.getElementById("record-timer");
+      const recordLabel = document.getElementById("record-label");
       const recordIndicator = document.getElementById("record-indicator");
       const recordPreviewWrap = document.getElementById("record-preview-wrap");
       const recordPreview = document.getElementById("record-preview");
@@ -669,7 +687,7 @@ export function renderHomePage(): Response {
           clearInterval(recordInterval);
           recordInterval = 0;
         }
-        recordBtn.textContent = "开始录音";
+        recordLabel.textContent = "开始录音";
         recordIndicator.classList.remove("active");
 
         if (mediaRecorder) {
@@ -752,14 +770,14 @@ export function renderHomePage(): Response {
             recordPreviewWrap.classList.add("show");
             recordPreviewMeta.textContent = "已生成录音，可点击播放器左侧按钮播放";
             fileNameEl.textContent = "已录制音频，提交时将使用这段录音";
-            setStatus("录音完成，可以点击"开始转写"。", false);
+            setStatus('录音完成，可以点击"开始转写"。', false);
           };
 
           mediaRecorder.start();
           recordStartTime = Date.now();
           recordInterval = window.setInterval(updateRecordTimer, 1000);
           updateRecordTimer();
-          recordBtn.textContent = "停止录音";
+          recordLabel.textContent = "停止录音";
           recordIndicator.classList.add("active");
           setStatus("正在录音…", false);
         } catch (err) {
@@ -769,9 +787,13 @@ export function renderHomePage(): Response {
       });
 
       fileInput.addEventListener("change", () => {
+        if (mediaRecorder && mediaRecorder.state === "recording") {
+          stopRecording();
+        }
         recordedBlob = null;
         resetRecordedPreview();
         recordTimer.textContent = "00:00";
+        recordLabel.textContent = "开始录音";
         const file = fileInput.files && fileInput.files[0];
         fileNameEl.textContent = file ? file.name : "未选择任何文件";
       });
