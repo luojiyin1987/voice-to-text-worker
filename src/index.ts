@@ -295,7 +295,6 @@ function renderHomePage(): Response {
         color: var(--muted);
       }
 
-      input[type="file"],
       input[type="text"],
       select,
       textarea {
@@ -306,6 +305,89 @@ function renderHomePage(): Response {
         background: rgba(255, 255, 255, 0.92);
         color: var(--ink);
         font: inherit;
+      }
+
+      input[type="text"]:focus,
+      select:focus,
+      textarea:focus {
+        outline: 0;
+        border-color: var(--accent);
+        box-shadow: 0 0 0 4px rgba(212, 104, 45, 0.12);
+      }
+
+      select {
+        appearance: none;
+        padding-right: 52px;
+        background-color: rgba(255, 255, 255, 0.92);
+        background-image:
+          linear-gradient(45deg, transparent 50%, #435043 50%),
+          linear-gradient(135deg, #435043 50%, transparent 50%),
+          linear-gradient(180deg, rgba(24, 32, 24, 0.1), rgba(24, 32, 24, 0.1));
+        background-position:
+          calc(100% - 30px) 50%,
+          calc(100% - 22px) 50%,
+          calc(100% - 48px) 50%;
+        background-size:
+          8px 8px,
+          8px 8px,
+          1px 28px;
+        background-repeat: no-repeat;
+      }
+
+      .sr-only-file {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        padding: 0;
+        margin: -1px;
+        overflow: hidden;
+        clip: rect(0, 0, 0, 0);
+        white-space: nowrap;
+        border: 0;
+      }
+
+      .file-picker {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        min-height: 58px;
+        width: 100%;
+        border: 1px solid rgba(24, 32, 24, 0.12);
+        border-radius: 18px;
+        padding: 10px 12px;
+        background: rgba(255, 255, 255, 0.82);
+        color: var(--ink);
+        cursor: pointer;
+        transition: border-color 160ms ease, box-shadow 160ms ease, transform 160ms ease;
+      }
+
+      .file-picker:hover {
+        border-color: rgba(212, 104, 45, 0.4);
+        box-shadow: 0 10px 28px rgba(75, 56, 29, 0.08);
+        transform: translateY(-1px);
+      }
+
+      .file-picker:focus-within {
+        border-color: var(--accent);
+        box-shadow: 0 0 0 4px rgba(212, 104, 45, 0.12);
+      }
+
+      .file-picker-button {
+        flex: 0 0 auto;
+        border-radius: 999px;
+        padding: 11px 16px;
+        background: linear-gradient(135deg, var(--accent), #e48f43);
+        color: #fff9f1;
+        font-size: 0.95rem;
+      }
+
+      .file-picker-name {
+        min-width: 0;
+        flex: 1;
+        color: var(--muted);
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
       }
 
       textarea {
@@ -567,7 +649,11 @@ function renderHomePage(): Response {
             <strong>选择音频文件</strong>
             <div class="small">先选一个文件，再点“开始转写”。</div>
             <div style="margin-top: 14px">
-              <input id="file" name="file" type="file" accept="audio/*" />
+              <label class="file-picker" for="file">
+                <input id="file" class="sr-only-file" name="file" type="file" accept="audio/*" />
+                <span class="file-picker-button">选择文件</span>
+                <span id="file-name" class="file-picker-name">未选择任何文件</span>
+              </label>
             </div>
           </div>
 
@@ -688,6 +774,7 @@ function renderHomePage(): Response {
     <script>
       const form = document.getElementById("transcribe-form");
       const fileInput = document.getElementById("file");
+      const fileNameEl = document.getElementById("file-name");
       const audioLanguageInput = document.getElementById("audio-language");
       const taskInput = document.getElementById("task");
       const targetLanguageRow = document.getElementById("target-language-row");
@@ -817,6 +904,7 @@ function renderHomePage(): Response {
             recordPreview.classList.add("show");
             recordPreviewWrap.classList.add("show");
             recordPreviewMeta.textContent = "已生成录音，可点击播放器左侧按钮播放";
+            fileNameEl.textContent = "已录制音频，提交时将使用这段录音";
             setStatus("录音完成，可以点击“开始转写”。", false);
           };
 
@@ -837,6 +925,8 @@ function renderHomePage(): Response {
         recordedBlob = null;
         resetRecordedPreview();
         recordTimer.textContent = "00:00";
+        const file = fileInput.files && fileInput.files[0];
+        fileNameEl.textContent = file ? file.name : "未选择任何文件";
       });
 
       taskInput.addEventListener("change", updateModeUI);
