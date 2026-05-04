@@ -311,7 +311,7 @@ function renderHomePage(): Response {
       select:focus,
       textarea:focus {
         outline: 0;
-        border-color: rgba(212, 104, 45, 0.5);
+        border-color: var(--accent);
         box-shadow: 0 0 0 4px rgba(212, 104, 45, 0.12);
       }
 
@@ -368,7 +368,7 @@ function renderHomePage(): Response {
       }
 
       .file-picker:focus-within {
-        border-color: rgba(212, 104, 45, 0.5);
+        border-color: var(--accent);
         box-shadow: 0 0 0 4px rgba(212, 104, 45, 0.12);
       }
 
